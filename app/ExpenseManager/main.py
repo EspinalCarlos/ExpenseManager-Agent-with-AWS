@@ -40,18 +40,32 @@ def add_expense(category: str, amount: float, description: str = "") -> str:
         description: Optional short description of the expense
 
     Returns:
-        Confirmation message with the recorded expense and running total
+        Confirmation message with the recorded expense, running total, and a
+        warning if the monthly budget has been exceeded.
     """
+    if not isinstance(amount, (int, float)):
+        return "Invalid amount: must be a number."
     if amount <= 0:
         return f"Invalid amount: {amount}. Amount must be positive."
+    if amount > 1_000_000:
+        return f"Invalid amount: {amount}. Single expense exceeds the allowed maximum."
 
-    category = category.lower()
+    category = category.lower().strip()
     if category not in CATEGORIES:
         category = "other"
 
-    expenses.append({"category": category, "amount": amount, "description": description})
+    expenses.append({"category": category, "amount": float(amount), "description": description.strip()})
     total = sum(e["amount"] for e in expenses)
-    return f"Added {amount:.2f} for '{category}'" + (f" ({description})" if description else "") + f". Total spent so far: {total:.2f}."
+    remaining = MONTHLY_BUDGET - total
+
+    msg = f"Added {amount:.2f} for '{category}'" + (f" ({description})" if description else "") + f". Total spent: {total:.2f}."
+
+    if remaining < 0:
+        msg += f" ⚠️ Over budget by {abs(remaining):.2f}!"
+    elif remaining < MONTHLY_BUDGET * 0.1:
+        msg += f" ⚠️ Warning: only {remaining:.2f} left in budget."
+
+    return msg
 
 
 @tool
@@ -70,7 +84,10 @@ def budget_status() -> str:
 
     lines = [f"Monthly budget: {MONTHLY_BUDGET:.2f}"]
     lines.append(f"Total spent: {total:.2f}")
-    lines.append(f"Remaining: {remaining:.2f}")
+    if remaining < 0:
+        lines.append(f"Remaining: {remaining:.2f} ⚠️ OVER BUDGET by {abs(remaining):.2f}")
+    else:
+        lines.append(f"Remaining: {remaining:.2f}")
     if by_category:
         lines.append("Spending by category:")
         for cat, amt in sorted(by_category.items(), key=lambda x: -x[1]):
@@ -137,11 +154,20 @@ async def invoke(payload, context):
     if not session_id or not user_id:
         raise ValueError("session_id and user_id are required. Pass --session-id and --user-id when invoking.")
 
-    agent = get_or_create_agent(session_id, user_id)
-    stream = agent.stream_async(payload.get("prompt"))
-    async for event in stream:
-        if "data" in event and isinstance(event["data"], str):
-            yield event["data"]
+    prompt = payload.get("prompt", "").strip()
+    if not prompt:
+        yield "Please provide a message."
+        return
+
+    try:
+        agent = get_or_create_agent(session_id, user_id)
+        stream = agent.stream_async(prompt)
+        async for event in stream:
+            if "data" in event and isinstance(event["data"], str):
+                yield event["data"]
+    except Exception as e:
+        log.error(f"Agent error for session={session_id} user={user_id}: {e}")
+        yield "Sorry, something went wrong. Please try again."
 
 
 if __name__ == "__main__":
